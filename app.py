@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
+from rag_engine import sync_faq_to_vector_db, delete_faq_from_vector_db, query_faq_assistant
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'super_secret_internship_key_change_in_production')
@@ -68,7 +69,16 @@ def init_db():
             timestamp TEXT NOT NULL
         )
     ''')
-
+    # 5. Knowledge Base / FAQ Table (Month 2 AI Module)
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS faqs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            question TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    ''')
     user_count = conn.execute('SELECT COUNT(*) FROM users').fetchone()[0]
     if user_count == 0:
         seed_users = [
@@ -81,7 +91,18 @@ def init_db():
             'INSERT INTO users (username, password_hash, department, role) VALUES (?, ?, ?, ?)',
             seed_users
         )
-
+    faq_count = conn.execute('SELECT COUNT(*) FROM faqs').fetchone()[0]
+    if faq_count == 0:
+        now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        starter_faqs = [
+            ('HR Policy', 'How many annual and sick leaves do employees get?', 'Full-time employees receive 18 days of paid annual leave and 10 days of paid sick leave per calendar year.', now_str),
+            ('IT & Security', 'How do I reset my corporate password or request VPN access?', 'You can rotate your portal password anytime via the Profile tab. For VPN access, raise a ticket with IT Admin.', now_str),
+            ('Compliance', 'What happens to employee records when someone resigns?', 'Under PDPA data retention rules, records are soft-deleted to preserve tenure history. Re-hires receive a fresh employee ID.', now_str)
+        ]
+        for cat, q, a, ts in starter_faqs:
+            cur = conn.cursor()
+            cur.execute('INSERT INTO faqs (category, question, answer, updated_at) VALUES (?, ?, ?, ?)', (cat, q, a, ts))
+            sync_faq_to_vector_db(cur.lastrowid, q, a, cat, app.config.get('VECTOR_DIR', './chroma_faq_db'))
     conn.commit()
     conn.close()
 
@@ -425,5 +446,82 @@ def workforce_ai_summary():
 
     return jsonify(payload)
 
+# --- Month 2: AI-Powered FAQ Assistant & Knowledge CRUD ---
+@app.route('/faq-assistant', methods=['GET'])
+@login_required
+def faq_assistant():
+    conn = get_db_connection()
+    faqs = conn.execute('SELECT * FROM faqs ORDER BY id DESC').fetchall()
+    conn.close()
+    is_admin = session.get('department') in ['HR', 'IT']
+    return render_template('faq_assistant.html', faqs=faqs, is_admin=is_admin)
+
+@app.route('/api/v1/faq/ask', methods=['POST'])
+@login_required
+def ask_faq_ai():
+    data = request.get_json() or {}
+    user_query = data.get('query', '').strip()
+    if not user_query:
+        return jsonify({"status": "error", "message": "Please enter a question."}), 400
+
+    vector_dir = app.config.get('VECTOR_DIR', './chroma_faq_db')
+    ai_response = query_faq_assistant(user_query, persist_directory=vector_dir)
+    return jsonify({"status": "success", **ai_response})
+
+@app.route('/faq/add', methods=['POST'])
+@admin_required
+def add_faq():
+    category = request.form['category'].strip()
+    question = request.form['question'].strip()
+    answer = request.form['answer'].strip()
+    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('INSERT INTO faqs (category, question, answer, updated_at) VALUES (?, ?, ?, ?)',
+                (category, question, answer, now_str))
+    new_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+
+    vector_dir = app.config.get('VECTOR_DIR', './chroma_faq_db')
+    sync_faq_to_vector_db(new_id, question, answer, category, persist_directory=vector_dir)
+    log_mutation('CREATE_FAQ', new_id, f"Added knowledge entry #{new_id} [{category}]: {question}")
+    flash('FAQ entry added and indexed into the AI Vector Store!', 'success')
+    return redirect(url_for('faq_assistant'))
+
+@app.route('/faq/edit/<int:id>', methods=['POST'])
+@admin_required
+def edit_faq(id):
+    category = request.form['category'].strip()
+    question = request.form['question'].strip()
+    answer = request.form['answer'].strip()
+    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    conn = get_db_connection()
+    conn.execute('UPDATE faqs SET category = ?, question = ?, answer = ?, updated_at = ? WHERE id = ?',
+                 (category, question, answer, now_str, id))
+    conn.commit()
+    conn.close()
+
+    vector_dir = app.config.get('VECTOR_DIR', './chroma_faq_db')
+    sync_faq_to_vector_db(id, question, answer, category, persist_directory=vector_dir)
+    log_mutation('UPDATE_FAQ', id, f"Updated knowledge entry #{id} and refreshed vector embedding.")
+    flash(f'FAQ #{id} updated and re-indexed in Vector DB.', 'success')
+    return redirect(url_for('faq_assistant'))
+
+@app.route('/faq/delete/<int:id>', methods=['POST'])
+@admin_required
+def delete_faq(id):
+    conn = get_db_connection()
+    conn.execute('DELETE FROM faqs WHERE id = ?', (id,))
+    conn.commit()
+    conn.close()
+
+    vector_dir = app.config.get('VECTOR_DIR', './chroma_faq_db')
+    delete_faq_from_vector_db(id, persist_directory=vector_dir)
+    log_mutation('DELETE_FAQ', id, f"Deleted outdated FAQ #{id} from SQLite and ChromaDB.")
+    flash(f'FAQ #{id} deleted and purged from AI Vector Store.', 'info')
+    return redirect(url_for('faq_assistant'))
 if __name__ == '__main__':
     app.run(debug=True)

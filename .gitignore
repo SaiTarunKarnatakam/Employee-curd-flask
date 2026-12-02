@@ -3,3 +3,5 @@ venv/
 __pycache__/
 instance/
 .pytest_cache/
+chroma_faq_db/
+test_chroma_db/

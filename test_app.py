@@ -1,5 +1,6 @@
 import unittest
 import os
+import shutil
 import sqlite3
 import json
 from app import app, init_db
@@ -8,12 +9,16 @@ class EmployeeAppTestSuite(unittest.TestCase):
 
     def setUp(self):
         self.test_db = 'test_database.db'
+        self.test_vector_dir = './test_chroma_db'
         app.config['DATABASE'] = self.test_db
+        app.config['VECTOR_DIR'] = self.test_vector_dir
         app.config['TESTING'] = True
         app.config['WTF_CSRF_ENABLED'] = False
         
         if os.path.exists(self.test_db):
             os.remove(self.test_db)
+        if os.path.exists(self.test_vector_dir):
+            shutil.rmtree(self.test_vector_dir, ignore_errors=True)
             
         with app.app_context():
             init_db()
@@ -23,6 +28,8 @@ class EmployeeAppTestSuite(unittest.TestCase):
     def tearDown(self):
         if os.path.exists(self.test_db):
             os.remove(self.test_db)
+        if os.path.exists(self.test_vector_dir):
+            shutil.rmtree(self.test_vector_dir, ignore_errors=True)
 
     def _login_as_admin(self):
         self.client.post('/login', data={'username': 'admin_hr', 'password': 'hr123'})
@@ -104,6 +111,36 @@ class EmployeeAppTestSuite(unittest.TestCase):
         self.assertIn('ai_llm_ready_prompt', data)
         self.assertGreaterEqual(data['metrics']['active_headcount'], 1)
         self.assertEqual(data['department_distribution']['Engineering'], 1)
+
+    # TEST 7: AI FAQ Knowledge CRUD & Vector Semantic Search
+    def test_07_ai_faq_crud_and_semantic_search(self):
+        self._login_as_admin()
+
+        # 1. Admin creates a new knowledge entry (auto-indexed in ChromaDB)
+        self.client.post('/faq/add', data={
+            'category': 'Operations',
+            'question': 'What is the hybrid work policy?',
+            'answer': 'Employees may work remotely up to 2 days per week with manager approval.'
+        }, follow_redirects=True)
+
+        # 2. Query the AI assistant semantically
+        res = self.client.post('/api/v1/faq/ask', json={'query': 'Can I work from home?'})
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(data['status'], 'success')
+        self.assertIn('remotely up to 2 days per week', data['answer'])
+
+        # 3. Verify SQLite record exists and delete it
+        conn = sqlite3.connect(self.test_db)
+        faq_id = conn.execute('SELECT id FROM faqs WHERE category = ?', ('Operations',)).fetchone()[0]
+        conn.close()
+
+        self.client.post(f'/faq/delete/{faq_id}', follow_redirects=True)
+
+        conn = sqlite3.connect(self.test_db)
+        deleted_row = conn.execute('SELECT id FROM faqs WHERE id = ?', (faq_id,)).fetchone()
+        conn.close()
+        self.assertIsNone(deleted_row)
 
 if __name__ == '__main__':
     unittest.main()

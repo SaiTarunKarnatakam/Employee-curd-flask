@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>AI Knowledge & FAQ Assistant</title>
+    <style>
+        body { font-family: Arial, sans-serif; background-color: #f0f2f5; margin: 0; padding: 25px; }
+        .container { max-width: 980px; margin: 0 auto; }
+        .card { background: #fff; padding: 22px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.08); margin-bottom: 22px; }
+        .back-link { display: inline-block; margin-bottom: 15px; color: #007bff; text-decoration: none; font-weight: bold; }
+        .ai-box { border-left: 5px solid #2563eb; }
+        .chat-input-row { display: flex; gap: 10px; margin-top: 12px; }
+        input[type="text"], select, textarea { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 5px; box-sizing: border-box; font-size: 14px; }
+        button { padding: 10px 16px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; font-size: 14px; }
+        .btn-primary { background: #2563eb; color: white; }
+        .btn-success { background: #16a34a; color: white; }
+        .btn-warning { background: #eab308; color: #1e293b; padding: 6px 10px; font-size: 12px; }
+        .btn-danger { background: #dc2626; color: white; padding: 6px 10px; font-size: 12px; }
+        .ai-response { margin-top: 16px; padding: 15px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; display: none; white-space: pre-line; }
+        .source-tag { display: inline-block; background: #dbeafe; color: #1e40af; padding: 3px 8px; border-radius: 4px; font-size: 12px; margin-top: 8px; margin-right: 6px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+        th, td { border: 1px solid #e2e8f0; padding: 10px; text-align: left; vertical-align: top; }
+        th { background: #1e293b; color: white; }
+        .alert { padding: 10px 14px; border-radius: 5px; margin-bottom: 15px; background: #dcfce7; color: #166534; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a href="{{ url_for('root') }}" class="back-link">← Back to Dashboard</a>
+
+    {% with messages = get_flashed_messages() %}
+        {% if messages %}
+            {% for msg in messages %}
+                <div class="alert">{{ msg }}</div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <!-- AI Semantic Query Section (Available to All Roles) -->
+    <div class="card ai-box">
+        <h2 style="margin-top: 0;">🤖 AI Enterprise Policy & FAQ Assistant</h2>
+        <p style="color: #475569; font-size: 14px;">
+            Ask questions in natural language (e.g., <em>"How many sick days do I get?"</em> or <em>"How do I reset my password?"</em>). Powered by LangChain & ChromaDB Vector Search.
+        </p>
+        <div class="chat-input-row">
+            <input type="text" id="aiQueryInput" placeholder="Ask a question about company policies, IT, or HR..." onkeydown="if(event.key==='Enter') askAI()">
+            <button class="btn-primary" onclick="askAI()" id="askBtn">Ask AI</button>
+        </div>
+        <div id="aiResultBox" class="ai-response">
+            <div id="aiAnswerText"></div>
+            <div id="aiSourcesList" style="margin-top: 10px;"></div>
+        </div>
+    </div>
+
+    <!-- Admin Knowledge Base Create Form -->
+    {% if is_admin %}
+    <div class="card">
+        <h3 style="margin-top: 0;">➕ Add New Knowledge Base Entry (Auto-Syncs to Vector DB)</h3>
+        <form action="{{ url_for('add_faq') }}" method="POST" style="display: grid; gap: 10px;">
+            <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 10px;">
+                <select name="category" required>
+                    <option value="HR Policy">HR Policy</option>
+                    <option value="IT & Security">IT & Security</option>
+                    <option value="Compliance">Compliance</option>
+                    <option value="Operations">Operations</option>
+                </select>
+                <input type="text" name="question" placeholder="Enter FAQ Question..." required>
+            </div>
+            <textarea name="answer" rows="2" placeholder="Enter official policy answer..." required></textarea>
+            <div>
+                <button type="submit" class="btn-success">Save & Index to ChromaDB</button>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <!-- Knowledge Base Records Table -->
+    <div class="card">
+        <h3 style="margin-top: 0;">📚 Indexed Knowledge Base ({{ faqs|length }} Entries)</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Category</th>
+                    <th>Question</th>
+                    <th>Official Answer</th>
+                    {% if is_admin %}<th>Actions</th>{% endif %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for faq in faqs %}
+                <tr>
+                    <td>#{{ faq['id'] }}</td>
+                    <td><strong>{{ faq['category'] }}</strong></td>
+                    <td>{{ faq['question'] }}</td>
+                    <td>{{ faq['answer'] }}</td>
+                    {% if is_admin %}
+                    <td style="white-space: nowrap;">
+                        <button class="btn-warning" onclick="toggleEdit({{ faq['id'] }})">Edit</button>
+                        <form action="{{ url_for('delete_faq', id=faq['id']) }}" method="POST" style="display:inline;" onsubmit="return confirm('Delete this FAQ and remove from Vector DB?');">
+                            <button type="submit" class="btn-danger">Delete</button>
+                        </form>
+                    </td>
+                    {% endif %}
+                </tr>
+                {% if is_admin %}
+                <tr id="edit-row-{{ faq['id'] }}" style="display: none; background: #fefce8;">
+                    <td colspan="5">
+                        <form action="{{ url_for('edit_faq', id=faq['id']) }}" method="POST" style="display: grid; gap: 8px;">
+                            <strong>Editing Entry #{{ faq['id'] }}:</strong>
+                            <input type="text" name="category" value="{{ faq['category'] }}" required>
+                            <input type="text" name="question" value="{{ faq['question'] }}" required>
+                            <textarea name="answer" rows="2" required>{{ faq['answer'] }}</textarea>
+                            <div>
+                                <button type="submit" class="btn-primary">Update & Re-Index</button>
+                                <button type="button" onclick="toggleEdit({{ faq['id'] }})" style="background:#94a3b8; color:white;">Cancel</button>
+                            </div>
+                        </form>
+                    </td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<script>
+async function askAI() {
+    const input = document.getElementById('aiQueryInput');
+    const btn = document.getElementById('askBtn');
+    const resultBox = document.getElementById('aiResultBox');
+    const answerText = document.getElementById('aiAnswerText');
+    const sourcesList = document.getElementById('aiSourcesList');
+
+    const query = input.value.trim();
+    if (!query) return;
+
+    btn.disabled = true;
+    btn.innerText = 'Searching Vectors...';
+    resultBox.style.display = 'block';
+    answerText.innerText = 'Querying ChromaDB embeddings...';
+    sourcesList.innerHTML = '';
+
+    try {
+        const res = await fetch('/api/v1/faq/ask', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query })
+        });
+        const data = await res.json();
+        answerText.innerText = data.answer || data.message;
+
+        if (data.sources && data.sources.length > 0) {
+            sourcesList.innerHTML = '<strong>Retrieved Vector Sources:</strong><br>' +
+                data.sources.map(s => `<span class="source-tag">#${s.faq_id} ${s.category} (${s.confidence}% match)</span>`).join('');
+        }
+    } catch (err) {
+        answerText.innerText = 'Error connecting to AI assistant.';
+    } finally {
+        btn.disabled = false;
+        btn.innerText = 'Ask AI';
+    }
+}
+
+function toggleEdit(id) {
+    const row = document.getElementById('edit-row-' + id);
+    row.style.display = row.style.display === 'none' ? 'table-row' : 'none';
+}
+</script>
+</body>
+</html>

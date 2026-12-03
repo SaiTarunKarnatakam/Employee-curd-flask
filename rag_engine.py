@@ -1,5 +1,4 @@
 import os
-import re
 import math
 import chromadb
 from chromadb.utils import embedding_functions
@@ -13,9 +12,25 @@ _EMBED_FN = embedding_functions.SentenceTransformerEmbeddingFunction(
     model_name="all-MiniLM-L6-v2"
 )
 
+_CLIENTS = {}
+
 def _get_collection(persist_directory="./chroma_faq_db"):
-    client = chromadb.PersistentClient(path=persist_directory)
-    return client.get_or_create_collection(
+    abs_dir = os.path.abspath(persist_directory)
+    os.makedirs(abs_dir, exist_ok=True)
+    sqlite_file = os.path.join(abs_dir, "chroma.sqlite3")
+
+    # If the directory was wiped between unit tests, clear the stale client handle
+    if abs_dir in _CLIENTS and not os.path.exists(sqlite_file):
+        try:
+            _CLIENTS[abs_dir].clear_system_cache()
+        except Exception:
+            pass
+        _CLIENTS.pop(abs_dir, None)
+
+    if abs_dir not in _CLIENTS:
+        _CLIENTS[abs_dir] = chromadb.PersistentClient(path=abs_dir)
+
+    return _CLIENTS[abs_dir].get_or_create_collection(
         name="enterprise_faqs",
         embedding_function=_EMBED_FN
     )
@@ -23,16 +38,32 @@ def _get_collection(persist_directory="./chroma_faq_db"):
 def sync_faq_to_vector_db(faq_id, question, answer, category, persist_directory="./chroma_faq_db"):
     collection = _get_collection(persist_directory)
     doc_text = f"[{category}] Q: {question}\nA: {answer}"
-    collection.upsert(
-        ids=[f"faq_{faq_id}"],
-        documents=[doc_text],
-        metadatas=[{
-            "faq_id": int(faq_id),
-            "category": category,
-            "question": question,
-            "answer": answer
-        }]
-    )
+    try:
+        collection.upsert(
+            ids=[f"faq_{faq_id}"],
+            documents=[doc_text],
+            metadatas=[{
+                "faq_id": int(faq_id),
+                "category": category,
+                "question": question,
+                "answer": answer
+            }]
+        )
+    except Exception:
+        # Retry once with a fresh client if a test recreated the folder
+        abs_dir = os.path.abspath(persist_directory)
+        _CLIENTS.pop(abs_dir, None)
+        collection = _get_collection(persist_directory)
+        collection.upsert(
+            ids=[f"faq_{faq_id}"],
+            documents=[doc_text],
+            metadatas=[{
+                "faq_id": int(faq_id),
+                "category": category,
+                "question": question,
+                "answer": answer
+            }]
+        )
 
 def delete_faq_from_vector_db(faq_id, persist_directory="./chroma_faq_db"):
     collection = _get_collection(persist_directory)
@@ -103,7 +134,6 @@ def query_faq_assistant(user_query, persist_directory="./chroma_faq_db", top_k=3
             "mode": "gemini-rag"
         }
 
-    # Deterministic fallback when offline or GEMINI_API_KEY is unset
     best = sources[0]
     return {
         "answer": f"{best['answer']} (Matched Policy: {best['category']} — '{best['question']}')",
@@ -112,10 +142,6 @@ def query_faq_assistant(user_query, persist_directory="./chroma_faq_db", top_k=3
     }
 
 def rank_best_assignee(task_text, candidates):
-    """
-    Hybrid Semantic + Workload Auto-Router.
-    candidates: list of dicts with {'username', 'department', 'role_title', 'active_tasks'}
-    """
     if not candidates:
         return None
 
@@ -134,7 +160,6 @@ def rank_best_assignee(task_text, candidates):
     scored = []
     for idx, c in enumerate(candidates):
         sim = cosine_sim(task_vec, vectors[idx + 1])
-        # Penalize overloaded assignees (each active task subtracts 0.08 from score)
         workload_penalty = c.get("active_tasks", 0) * 0.08
         final_score = round((sim - workload_penalty) * 100, 1)
         scored.append({

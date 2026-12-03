@@ -1,7 +1,21 @@
-venv/
-*.pyc
+# Python
 __pycache__/
-instance/
-.pytest_cache/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# Environment & Secrets
+.env
+
+# Local Databases & Vector Stores
+database.db
+*.db
 chroma_faq_db/
-test_chroma_db/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

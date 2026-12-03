@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <title>Login - Employee Portal</title>
     <style>
-        body { font-family: Arial, sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+        body { font-family: Arial, sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
         .login-card { background: #fff; padding: 30px; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); width: 340px; }
         h2 { text-align: center; margin-top: 0; color: #333; }
         .form-group { margin-bottom: 15px; }
@@ -15,6 +15,8 @@
         .alert { padding: 10px; margin-bottom: 15px; border-radius: 4px; font-size: 13px; }
         .alert-danger { background-color: #f8d7da; color: #721c24; }
         .alert-info { background-color: #d1ecf1; color: #0c5460; }
+        .alert-warning { background-color: #fff3cd; color: #856404; }
+        .alert-success { background-color: #d4edda; color: #155724; }
         .demo-accounts { margin-top: 20px; font-size: 12px; background: #f8f9fa; padding: 10px; border-radius: 4px; color: #666; border: 1px dashed #ccc; }
     </style>
 </head>
@@ -41,11 +43,32 @@
             <button type="submit">Sign In</button>
         </form>
 
+        <!-- Self-Service Password Reset Ticket to IT Admin -->
+        <div style="margin-top: 16px; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 14px;">
+            <a href="#" onclick="document.getElementById('resetBox').style.display='block'; this.style.display='none'; return false;"
+               style="color: #0284c7; font-size: 13px; font-weight: bold; text-decoration: none;">
+                🔑 Forgot Password? Raise a Ticket to IT Admin
+            </a>
+
+            <div id="resetBox" style="display: none; text-align: left; background: #f8fafc; padding: 14px; border-radius: 6px; border: 1px solid #cbd5e1; margin-top: 8px;">
+                <h4 style="margin: 0 0 8px 0; color: #0f172a; font-size: 14px;">Raise IT Password Reset Query</h4>
+                <form action="{{ url_for('forgot_password') }}" method="POST" style="display: grid; gap: 8px;">
+                    <input type="text" name="username" placeholder="Enter your portal username (e.g. eng_user)" required
+                           style="padding: 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 13px;">
+                    <input type="text" name="note" placeholder="Optional reason (e.g. Forgot password)"
+                           style="padding: 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 13px;">
+                    <button type="submit" style="background: #0284c7; margin-top: 2px; font-size: 13px;">
+                        Notify IT Admin
+                    </button>
+                </form>
+            </div>
+        </div>
+
         <div class="demo-accounts">
             <strong>Default Credentials:</strong><br>
-            • HR Admin: <code>admin_hr</code> / <code>hr123</code><br>
-            • IT Admin: <code>admin_it</code> / <code>it123</code><br>
-            • Engineering: <code>eng_user</code> / <code>eng123</code>
+- HR Admin: <code>admin_hr</code> / <code>hr123</code><br>
+- IT Admin: <code>admin_it</code> / <code>it123</code><br>
+- Engineering: <code>eng_user</code> / <code>eng123</code>
         </div>
     </div>
 </body>

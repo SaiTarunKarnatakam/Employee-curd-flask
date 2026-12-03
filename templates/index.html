@@ -7,7 +7,7 @@
         body { font-family: Arial, sans-serif; background-color: #f0f2f5; margin: 0; padding: 20px; }
         .navbar { background: #343a40; color: white; padding: 12px 20px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
         .navbar a { color: #ffc107; text-decoration: none; font-weight: bold; margin-left: 15px; font-size: 14px; }
-        .container { max-width: 900px; margin: 0 auto; background: #fff; padding: 25px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
+        .container { max-width: 1000px; margin: 0 auto; background: #fff; padding: 25px; border-radius: 8px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
         .role-badge { padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; }
         .badge-admin { background: #28a745; color: white; }
         .badge-user { background: #6c757d; color: white; }
@@ -26,6 +26,7 @@
         .alert-success { background: #d4edda; color: #155724; }
         .alert-danger { background: #f8d7da; color: #721c24; }
         .alert-info { background: #d1ecf1; color: #0c5460; }
+        .alert-warning { background: #fff3cd; color: #856404; }
     </style>
 </head>
 <body>
@@ -70,6 +71,185 @@
             {% endif %}
         </p>
 
+        <!-- IT ONLY: HR Onboarding Notifications, Password Tickets, Auto-Provisioning & Active Logins -->
+        {% if is_it %}
+        {% set total_alerts = pending_requests|length + reset_requests|length %}
+        <div class="form-box" style="border: 2px solid #0284c7; background: #f0f9ff;">
+            <h3 style="margin-top: 0; color: #0369a1;">
+                🔐 IT Identity & Access Management
+                {% if total_alerts > 0 %}
+                    <span style="background: #dc3545; color: white; padding: 3px 9px; border-radius: 12px; font-size: 12px; margin-left: 8px;">
+                        {{ total_alerts }} Pending IT Action(s)
+                    </span>
+                {% endif %}
+            </h3>
+
+            {% if pending_requests %}
+            <div class="alert alert-info" style="border-left: 4px solid #0284c7;">
+                <strong>🆕 HR Onboarding Notifications ({{ pending_requests|length }}):</strong> Click <em>Auto-Create & Email</em> (leave blank to auto-generate) or customize below:
+                <ul style="margin: 8px 0 0 0; padding-left: 20px;">
+                    {% for req in pending_requests %}
+                    <li style="margin-bottom: 10px;">
+                        <strong>{{ req['employee_name'] }}</strong> ({{ req['department'] }} — {{ req['employee_email'] }}) | Added by <em>{{ req['requested_by'] }}</em>
+                        <form action="{{ url_for('it_provision_user') }}" method="POST" style="display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; align-items: center;">
+                            <input type="hidden" name="req_id" value="{{ req['id'] }}">
+                            <input type="hidden" name="employee_id" value="{{ req['employee_id'] }}">
+                            <input type="hidden" name="employee_name" value="{{ req['employee_name'] }}">
+                            <input type="hidden" name="employee_email" value="{{ req['employee_email'] }}">
+                            <input type="hidden" name="department" value="{{ req['department'] }}">
+                            <input type="text" name="username" placeholder="Username (blank = auto)" style="width: 175px; padding: 6px;">
+                            <input type="text" name="password" placeholder="Password (blank = auto)" style="width: 175px; padding: 6px;">
+                            <select name="role" style="padding: 6px; border-radius: 4px; border: 1px solid #ccc;">
+                                <option value="Employee">Standard User</option>
+                                <option value="Admin">Admin (HR/IT)</option>
+                            </select>
+                            <button type="submit" class="btn-submit" style="padding: 6px 12px;">⚡ Auto-Create & Email</button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+
+            {% if reset_requests %}
+            <div class="alert alert-danger" style="border-left: 4px solid #dc3545;">
+                <strong>🔑 Password Reset Tickets ({{ reset_requests|length }}):</strong> Leave blank to auto-generate a new temporary password (`must_change_password = 1`):
+                <ul style="margin: 8px 0 0 0; padding-left: 20px;">
+                    {% for t in reset_requests %}
+                    <li style="margin-bottom: 8px;">
+                        <strong>{{ t['username'] }}</strong> — <em>"{{ t['note'] }}"</em> <span style="font-size: 11px; color: #666;">({{ t['created_at'] }})</span>
+                        <form action="{{ url_for('it_reset_password', ticket_id=t['id']) }}" method="POST" style="display: flex; gap: 8px; margin-top: 5px; align-items: center;">
+                            <input type="text" name="new_password" placeholder="Temp password (blank = auto)" style="width: 210px; padding: 6px;">
+                            <button type="submit" class="btn-submit" style="background-color: #dc3545; padding: 6px 12px;">⚡ Reset & Email</button>
+                        </form>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+
+            {% if not pending_requests and not reset_requests %}
+            <p style="font-size: 13px; color: #0369a1;">✅ No pending HR credential requests or password reset tickets.</p>
+            {% endif %}
+
+            <!-- Manual / Existing Directory Employee Login Provisioning -->
+            <div style="background: white; border: 1px solid #bae6fd; padding: 12px; border-radius: 6px; margin-top: 12px; margin-bottom: 16px;">
+                <strong style="color: #0369a1; font-size: 13px;">➕ Provision Login for Existing Directory Employee:</strong>
+                <form action="{{ url_for('it_provision_user') }}" method="POST" style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center;">
+                    <input type="hidden" id="manualEmpIdInput" name="employee_id" value="">
+                    <input type="hidden" id="manualEmpNameInput" name="employee_name" value="">
+                    <input type="hidden" id="manualEmpEmailInput" name="employee_email" value="">
+                    <select id="existingEmpSelect" onchange="syncDeptFromEmployee()" style="padding: 6px; border-radius: 4px; border: 1px solid #ccc; min-width: 220px;">
+                        <option value="" data-name="" data-email="" data-dept="Engineering">-- Select Directory Employee --</option>
+                        {% for emp in all_active_employees %}
+                        <option value="{{ emp['id'] }}" data-name="{{ emp['name'] }}" data-email="{{ emp['email'] }}" data-dept="{{ emp['department'] }}">
+                            #{{ emp['id'] }} - {{ emp['name'] }} ({{ emp['department'] }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <input type="text" id="manualDeptInput" name="department" required placeholder="Department" style="width: 120px; padding: 6px;">
+                    <input type="text" id="manualUserInput" name="username" placeholder="Username (blank=auto)" style="width: 155px; padding: 6px;">
+                    <input type="text" id="manualPassInput" name="password" placeholder="Password (blank=auto)" style="width: 155px; padding: 6px;">
+                    <select name="role" style="padding: 6px; border-radius: 4px; border: 1px solid #ccc;">
+                        <option value="Employee">Standard User</option>
+                        <option value="Admin">Admin (HR/IT)</option>
+                    </select>
+                    <button type="button" onclick="previewAutoCredentials()" style="background: #0284c7; color: white; border: none; padding: 6px 10px; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 13px;">🎲 Preview</button>
+                    <button type="submit" class="btn-submit" style="padding: 6px 12px;">Grant & Email</button>
+                </form>
+            </div>
+            <script>
+                function syncDeptFromEmployee() {
+                    const sel = document.getElementById('existingEmpSelect');
+                    const opt = sel.options[sel.selectedIndex];
+                    document.getElementById('manualEmpIdInput').value = opt.value || '';
+                    document.getElementById('manualEmpNameInput').value = opt.getAttribute('data-name') || '';
+                    document.getElementById('manualEmpEmailInput').value = opt.getAttribute('data-email') || '';
+                    const dept = opt.getAttribute('data-dept');
+                    if (dept) document.getElementById('manualDeptInput').value = dept;
+                }
+                function previewAutoCredentials() {
+                    const name = document.getElementById('manualEmpNameInput').value.trim();
+                    const dept = document.getElementById('manualDeptInput').value.trim() || 'emp';
+                    const first = (name.split(/\s+/)[0] || 'user').toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
+                    const deptPrefix = dept.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 3) || 'emp';
+                    document.getElementById('manualUserInput').value = first + '_' + deptPrefix;
+
+                    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#!';
+                    let pwd = '';
+                    for (let i = 0; i < 10; i++) {
+                        pwd += chars.charAt(Math.floor(Math.random() * chars.length));
+                    }
+                    document.getElementById('manualPassInput').value = pwd;
+                }
+            </script>
+
+            <h4 style="margin-bottom: 8px; color: #343a40;">Active Portal Logins Database ({{ active_users|length }} Accounts)</h4>
+            <table style="margin-top: 0; background: white;">
+                <thead>
+                    <tr>
+                        <th style="background-color: #0369a1;">User ID</th>
+                        <th style="background-color: #0369a1;">Login Username</th>
+                        <th style="background-color: #0369a1;">Department</th>
+                        <th style="background-color: #0369a1;">Password (IT View & Re-Share)</th>
+                        <th style="background-color: #0369a1;">Credential Status</th>
+                        <th style="background-color: #0369a1;">Last Login</th>
+                        <th style="background-color: #0369a1;">IT Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for u in active_users %}
+                    <tr>
+                        <td>#{{ u['id'] }}</td>
+                        <td><strong>{{ u['username'] }}</strong></td>
+                        <td>{{ u['department'] }}</td>
+                        <td>
+                            {% if u['temp_password'] %}
+                                <code style="background: #f1f5f9; padding: 3px 6px; border-radius: 4px; font-weight: bold; color: #0f172a;">{{ u['temp_password'] }}</code>
+                                <button type="button" onclick="navigator.clipboard.writeText('{{ u.temp_password }}'); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy', 1500);"
+                                        style="background: #e2e8f0; border: none; padding: 3px 7px; border-radius: 3px; font-size: 11px; cursor: pointer; margin-left: 4px;">
+                                    Copy
+                                </button>
+                                <form action="{{ url_for('it_resend_credentials', user_id=u['id']) }}" method="POST" style="display:inline; margin-left: 3px;">
+                                    <button type="submit" style="background: #0284c7; color: white; border: none; padding: 3px 7px; border-radius: 3px; font-size: 11px; cursor: pointer;">
+                                        📧 Resend
+                                    </button>
+                                </form>
+                            {% elif u['must_change_password'] %}
+                                <span style="color: #92400e; font-size: 12px;">Legacy Temp (Not Stored)</span>
+                                <form action="{{ url_for('it_reissue_temp', user_id=u['id']) }}" method="POST" style="display:inline; margin-left: 4px;">
+                                    <button type="submit" style="background: #f59e0b; color: #111; border: none; padding: 3px 7px; border-radius: 3px; font-size: 11px; font-weight: bold; cursor: pointer;">
+                                        🔄 Re-Issue Temp
+                                    </button>
+                                </form>
+                            {% else %}
+                                <span style="color: #64748b; font-size: 12px;">🔒 Set by User (Hashed)</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if u['must_change_password'] %}
+                                <span style="background: #fef3c7; color: #92400e; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: bold;">Temp (Reset Pending)</span>
+                            {% else %}
+                                <span style="background: #d1fae5; color: #065f46; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-weight: bold;">Active ({{ '2FA' if u['department'] in ['HR', 'IT'] else 'Standard' }})</span>
+                            {% endif %}
+                        </td>
+                        <td style="font-size: 12px; color: #555;">{{ u['last_login'] or 'Never logged in' }}</td>
+                        <td>
+                            {% if u['username'] != session['username'] %}
+                            <form action="{{ url_for('it_revoke_user', user_id=u['id']) }}" method="POST" style="display:inline;">
+                                <button type="submit" class="btn-delete" onclick="return confirm('Revoke login access for {{ u.username }}?');">Revoke</button>
+                            </form>
+                            {% else %}
+                            <span style="color: #666; font-size: 12px;">Current Session</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
         <!-- CREATE: Add Employee (HR / IT ONLY) -->
         {% if is_admin %}
         <div class="form-box">
@@ -96,6 +276,227 @@
         </div>
         {% endif %}
 
+        <!-- PHASE 3: SMART TASK MANAGER + AI QUICK-ADD + AI AUTO-ROUTER + AI PRODUCTIVITY COACH -->
+        <div class="form-box" style="border: 2px solid #7c3aed; background: #faf5ff;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                <h3 style="margin: 0; color: #5b21b6;">📋 Smart Task Manager ({{ tasks|length }} Tasks)</h3>
+                <button type="button" onclick="runAiTaskCoach()" style="background: #5b21b6; color: white; border: none; padding: 8px 14px; border-radius: 5px; font-weight: bold; cursor: pointer; font-size: 13px;">
+                    ✨ Ask AI Productivity Coach
+                </button>
+            </div>
+
+            <!-- AI Productivity Coach Output Box -->
+            <div id="aiCoachBox" style="display: none; background: #ede9fe; border-left: 4px solid #7c3aed; padding: 14px; border-radius: 6px; margin-bottom: 16px; color: #2e1065;">
+                <div style="font-weight: bold; font-size: 14px; margin-bottom: 4px;" id="aiCoachSummary">Analyzing workload...</div>
+                <div style="background: white; padding: 8px 12px; border-radius: 4px; margin: 8px 0; font-size: 13px; border: 1px solid #c4b5fd;">
+                    <strong>🎯 #1 Next Best Action:</strong> <span id="aiCoachNextAction"></span>
+                </div>
+                <ul id="aiCoachRecs" style="margin: 6px 0 0 0; padding-left: 20px; font-size: 13px;"></ul>
+            </div>
+
+            <!-- Natural-Language AI Quick-Add Task Bar -->
+            <div style="display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; background: #f3e8ff; padding: 10px 12px; border-radius: 6px; border: 1px dashed #a855f7;">
+                <span style="font-weight: bold; font-size: 13px; color: #6b21a8;">🤖 AI Quick-Add:</span>
+                <input type="text" id="aiQuickTaskInput" placeholder='e.g. "Assign eng_user to fix OAuth token bug tomorrow high priority"' style="flex: 1; min-width: 240px; padding: 7px;">
+                <button type="button" onclick="parseAiQuickTask()" style="background: #7e22ce; color: white; border: none; padding: 7px 12px; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 13px;">
+                    ⚡ Auto-Fill Form
+                </button>
+                <span id="aiQuickStatus" style="font-size: 12px; color: #581c87;"></span>
+            </div>
+
+            <!-- CREATE Task Form -->
+            <form action="{{ url_for('add_task') }}" method="POST" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 16px; background: white; padding: 14px; border-radius: 6px; border: 1px solid #ddd6fe;">
+                <input type="text" id="taskTitleInput" name="title" required placeholder="Task title (e.g. Deploy API v2)">
+                <input type="text" id="taskDescInput" name="description" placeholder="Notes / acceptance criteria">
+                {% if is_admin %}
+                <select name="assigned_to" id="taskAssigneeSelect" onchange="syncTaskDept()" required style="padding: 8px; border-radius: 4px; border: 1px solid #ccc;">
+                    <option value="" data-dept="">-- Assign To User --</option>
+                    {% for u in assignable_users %}
+                    <option value="{{ u['username'] }}" data-dept="{{ u['department'] }}">{{ u['username'] }} ({{ u['department'] }})</option>
+                    {% endfor %}
+                </select>
+                <input type="text" name="department" id="taskDeptInput" required placeholder="Department">
+                {% else %}
+                <input type="text" value="{{ session['username'] }} ({{ dept_name }})" disabled style="background: #f3f4f6; color: #555;">
+                {% endif %}
+                <select id="taskPrioritySelect" name="priority" style="padding: 8px; border-radius: 4px; border: 1px solid #ccc;">
+                    <option value="High">🔴 High Priority</option>
+                    <option value="Medium" selected>🟡 Medium Priority</option>
+                    <option value="Low">🟢 Low Priority</option>
+                </select>
+                <input type="date" id="taskDueDateInput" name="due_date" required>
+                {% if is_admin %}
+                <button type="button" onclick="recommendBestAssignee()" style="background: #0284c7; color: white; border: none; padding: 8px 10px; border-radius: 4px; font-weight: bold; cursor: pointer; font-size: 12px;">
+                    🧠 AI Auto-Assign
+                </button>
+                {% endif %}
+                <button type="submit" class="btn-submit" style="background-color: #7c3aed;">+ Add Task</button>
+            </form>
+            <div id="aiRouterReason" style="display: none; font-size: 12px; color: #0369a1; background: #e0f2fe; padding: 7px 12px; border-radius: 4px; margin-bottom: 12px;"></div>
+
+            <!-- READ / UPDATE / DELETE Task Board -->
+            <table style="margin-top: 0; background: white;">
+                <thead>
+                    <tr>
+                        <th style="background-color: #6d28d9;">Urgency</th>
+                        <th style="background-color: #6d28d9;">Task</th>
+                        <th style="background-color: #6d28d9;">Assignee</th>
+                        <th style="background-color: #6d28d9;">Due Date</th>
+                        <th style="background-color: #6d28d9;">Status</th>
+                        <th style="background-color: #6d28d9;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for t in tasks %}
+                    <tr>
+                        <td>
+                            {% if t['is_overdue'] %}
+                                <span style="background: #dc2626; color: white; padding: 3px 7px; border-radius: 4px; font-size: 11px; font-weight: bold;">⚠️ OVERDUE</span>
+                            {% elif t['priority'] == 'High' %}
+                                <span style="background: #fee2e2; color: #991b1b; padding: 3px 7px; border-radius: 4px; font-size: 12px; font-weight: bold;">High</span>
+                            {% elif t['priority'] == 'Medium' %}
+                                <span style="background: #fef3c7; color: #92400e; padding: 3px 7px; border-radius: 4px; font-size: 12px; font-weight: bold;">Medium</span>
+                            {% else %}
+                                <span style="background: #dcfce7; color: #166534; padding: 3px 7px; border-radius: 4px; font-size: 12px; font-weight: bold;">Low</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <strong>{{ t['title'] }}</strong>
+                            {% if t['description'] %}<br><span style="font-size: 12px; color: #666;">{{ t['description'] }}</span>{% endif %}
+                        </td>
+                        <td><strong>{{ t['assigned_to'] }}</strong> ({{ t['department'] }})</td>
+                        <td>{{ t['due_date'] }}</td>
+                        <td>
+                            <form action="{{ url_for('update_task_status', task_id=t['id']) }}" method="POST" style="display:inline;">
+                                <select name="status" onchange="this.form.submit()" style="padding: 4px; border-radius: 4px; border: 1px solid #ccc; font-size: 13px;">
+                                    <option value="Pending" {% if t['status'] == 'Pending' %}selected{% endif %}>Pending</option>
+                                    <option value="In Progress" {% if t['status'] == 'In Progress' %}selected{% endif %}>In Progress</option>
+                                    <option value="Completed" {% if t['status'] == 'Completed' %}selected{% endif %}>Completed</option>
+                                </select>
+                            </form>
+                        </td>
+                        <td>
+                            {% if is_admin or t['assigned_to'] == session['username'] or t['created_by'] == session['username'] %}
+                            <a href="{{ url_for('edit_task', task_id=t['id']) }}" class="btn-edit">Edit</a>
+                            {% endif %}
+                            {% if is_admin or t['created_by'] == session['username'] %}
+                            <form action="{{ url_for('delete_task', task_id=t['id']) }}" method="POST" style="display:inline;">
+                                <button type="submit" class="btn-delete" onclick="return confirm('Delete task {{ t.title }}?');">Delete</button>
+                            </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="6" style="text-align: center; color: #888;">No tasks assigned yet. Add a task above or click Ask AI Productivity Coach.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <script>
+            function syncTaskDept() {
+                const sel = document.getElementById('taskAssigneeSelect');
+                if (!sel) return;
+                const dept = sel.options[sel.selectedIndex].getAttribute('data-dept');
+                if (dept) document.getElementById('taskDeptInput').value = dept;
+            }
+
+            async function parseAiQuickTask() {
+                const input = document.getElementById('aiQuickTaskInput').value.trim();
+                const statusEl = document.getElementById('aiQuickStatus');
+                if (!input) return;
+                statusEl.textContent = 'Parsing...';
+
+                try {
+                    const res = await fetch("{{ url_for('ai_parse_task') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text: input })
+                    });
+                    const data = await res.json();
+                    if (data.status === 'success') {
+                        const t = data.task;
+                        document.getElementById('taskTitleInput').value = t.title || '';
+                        document.getElementById('taskDescInput').value = t.description || '';
+                        document.getElementById('taskPrioritySelect').value = t.priority || 'Medium';
+                        document.getElementById('taskDueDateInput').value = t.due_date || '';
+                        const sel = document.getElementById('taskAssigneeSelect');
+                        if (sel && t.assigned_to) {
+                            sel.value = t.assigned_to;
+                            syncTaskDept();
+                        }
+                        statusEl.textContent = '✅ Filled (' + data.mode + ')';
+                    } else {
+                        statusEl.textContent = data.message || 'Parse error';
+                    }
+                } catch (e) {
+                    statusEl.textContent = 'Error reaching AI parser';
+                }
+            }
+
+            async function recommendBestAssignee() {
+                const title = document.getElementById('taskTitleInput').value.trim();
+                const description = document.getElementById('taskDescInput').value.trim();
+                const reasonBox = document.getElementById('aiRouterReason');
+                if (!title) {
+                    alert('Enter a task title first so AI can match the best assignee.');
+                    return;
+                }
+                reasonBox.style.display = 'block';
+                reasonBox.textContent = '🧠 Matching task requirements against employee roles & live workloads...';
+
+                try {
+                    const res = await fetch("{{ url_for('ai_recommend_assignee') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ title, description })
+                    });
+                    const data = await res.json();
+                    if (data.status === 'success') {
+                        const sel = document.getElementById('taskAssigneeSelect');
+                        if (sel) {
+                            sel.value = data.recommended.username;
+                            syncTaskDept();
+                        }
+                        reasonBox.textContent = '✅ ' + data.reason;
+                    } else {
+                        reasonBox.textContent = data.message;
+                    }
+                } catch (e) {
+                    reasonBox.textContent = 'Unable to reach AI Auto-Router.';
+                }
+            }
+
+            async function runAiTaskCoach() {
+                const box = document.getElementById('aiCoachBox');
+                const summaryEl = document.getElementById('aiCoachSummary');
+                const nextEl = document.getElementById('aiCoachNextAction');
+                const recsEl = document.getElementById('aiCoachRecs');
+
+                box.style.display = 'block';
+                summaryEl.textContent = 'Analyzing live task queue & bottlenecks...';
+                nextEl.textContent = '';
+                recsEl.innerHTML = '';
+
+                try {
+                    const res = await fetch("{{ url_for('ai_task_coach') }}");
+                    const data = await res.json();
+                    summaryEl.textContent = '📊 ' + data.summary;
+                    nextEl.textContent = data.next_best_action;
+                    data.recommendations.forEach(item => {
+                        const li = document.createElement('li');
+                        li.style.marginBottom = '4px';
+                        li.textContent = item;
+                        recsEl.appendChild(li);
+                    });
+                } catch (err) {
+                    summaryEl.textContent = 'Unable to reach AI Coach endpoint.';
+                }
+            }
+        </script>
+
         <!-- READ: Table View -->
         <h3>Active Employee Directory</h3>
         <table>
@@ -121,7 +522,7 @@
                     <td>
                         <a href="{{ url_for('edit', id=emp['id']) }}" class="btn-edit">Edit</a>
                         <form action="{{ url_for('delete', id=emp['id']) }}" method="POST" style="display:inline;">
-                          <button type="submit" class="btn-delete" onclick="return confirm('Deactivate employee #{{ emp.id }}? If they rejoin, they will be given a brand-new ID.');">Delete</button>
+                          <button type="submit" class="btn-delete" onclick="return confirm('Deactivate employee #{{ emp.id }}? Their linked login will also be revoked.');">Delete</button>
                         </form>
                     </td>
                     {% endif %}

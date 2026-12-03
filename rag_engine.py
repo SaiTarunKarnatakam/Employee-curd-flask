@@ -1,86 +1,147 @@
 import os
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
+import re
+import math
+import chromadb
+from chromadb.utils import embedding_functions
 
-# Initialize local HuggingFace embeddings (runs locally, zero API cost)
-EMBEDDING_MODEL = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-DEFAULT_VECTOR_DIR = "./chroma_faq_db"
+try:
+    from google import genai
+except ImportError:
+    genai = None
 
-def get_vector_store(persist_directory=DEFAULT_VECTOR_DIR):
-    return Chroma(
-        collection_name="company_faqs",
-        embedding_function=EMBEDDING_MODEL,
-        persist_directory=persist_directory,
-        collection_metadata={"hnsw:space": "cosine"}
+_EMBED_FN = embedding_functions.SentenceTransformerEmbeddingFunction(
+    model_name="all-MiniLM-L6-v2"
+)
+
+def _get_collection(persist_directory="./chroma_faq_db"):
+    client = chromadb.PersistentClient(path=persist_directory)
+    return client.get_or_create_collection(
+        name="enterprise_faqs",
+        embedding_function=_EMBED_FN
     )
 
-def sync_faq_to_vector_db(faq_id, question, answer, category, persist_directory=DEFAULT_VECTOR_DIR):
-    """Creates or updates a vector document whenever an FAQ is added or edited."""
-    vector_store = get_vector_store(persist_directory)
-    doc_id = f"faq_{faq_id}"
-    
-    # Remove old vector if updating an existing entry
-    try:
-        vector_store.delete(ids=[doc_id])
-    except Exception:
-        pass
-
-    content = f"Category: {category}\nQuestion: {question}\nAnswer: {answer}"
-    doc = Document(
-        page_content=content,
-        metadata={
+def sync_faq_to_vector_db(faq_id, question, answer, category, persist_directory="./chroma_faq_db"):
+    collection = _get_collection(persist_directory)
+    doc_text = f"[{category}] Q: {question}\nA: {answer}"
+    collection.upsert(
+        ids=[f"faq_{faq_id}"],
+        documents=[doc_text],
+        metadatas=[{
             "faq_id": int(faq_id),
+            "category": category,
             "question": question,
-            "answer": answer,
-            "category": category
-        }
+            "answer": answer
+        }]
     )
-    vector_store.add_documents(documents=[doc], ids=[doc_id])
 
-def delete_faq_from_vector_db(faq_id, persist_directory=DEFAULT_VECTOR_DIR):
-    """Removes outdated FAQ entry from the vector index."""
-    vector_store = get_vector_store(persist_directory)
+def delete_faq_from_vector_db(faq_id, persist_directory="./chroma_faq_db"):
+    collection = _get_collection(persist_directory)
     try:
-        vector_store.delete(ids=[f"faq_{faq_id}"])
+        collection.delete(ids=[f"faq_{faq_id}"])
     except Exception:
         pass
 
-def query_faq_assistant(user_query, k=2, persist_directory=DEFAULT_VECTOR_DIR):
-    """Performs semantic similarity search and synthesizes a grounded response."""
-    vector_store = get_vector_store(persist_directory)
-    
-    # Retrieve top matching documents with relevance scores
-    results = vector_store.similarity_search_with_relevance_scores(user_query, k=k)
-    
-    # Filter out low-confidence matches (threshold 0.25)
-    valid_matches = [(doc, score) for doc, score in results if score >= 0.25]
-    
-    if not valid_matches:
+def _synthesize_with_gemini(user_query, context_blocks):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or genai is None or not context_blocks:
+        return None
+    try:
+        client = genai.Client(api_key=api_key)
+        joined_context = "\n\n".join(context_blocks)
+        prompt = (
+            "You are the Enterprise Employee Portal AI Assistant. Answer the employee's question "
+            "concisely and accurately using ONLY the verified company policy excerpts below. "
+            "If the excerpts do not contain the answer, say so clearly and suggest raising an IT/HR ticket.\n\n"
+            f"VERIFIED POLICY CONTEXT:\n{joined_context}\n\n"
+            f"EMPLOYEE QUESTION: {user_query}"
+        )
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt
+        )
+        return (response.text or "").strip() or None
+    except Exception as e:
+        print(f"[RAG GEMINI FALLBACK] {e}")
+        return None
+
+def query_faq_assistant(user_query, persist_directory="./chroma_faq_db", top_k=3):
+    collection = _get_collection(persist_directory)
+    count = collection.count()
+    if count == 0:
         return {
-            "answer": "I couldn't find an exact match in the company knowledge base for that question. Please check with HR or IT directly.",
-            "sources": []
+            "answer": "No policy entries are currently indexed in the knowledge base.",
+            "sources": [],
+            "mode": "empty"
         }
 
-    top_doc, top_score = valid_matches[0]
+    results = collection.query(
+        query_texts=[user_query],
+        n_results=min(top_k, count)
+    )
+
+    metadatas = (results.get("metadatas") or [[]])[0]
+    distances = (results.get("distances") or [[]])[0]
+
     sources = []
-    for doc, score in valid_matches:
+    context_blocks = []
+    for meta, dist in zip(metadatas, distances):
+        similarity = max(0.0, round((1.0 - float(dist)) * 100, 1))
         sources.append({
-            "faq_id": doc.metadata.get("faq_id"),
-            "category": doc.metadata.get("category"),
-            "question": doc.metadata.get("question"),
-            "answer": doc.metadata.get("answer"),
-            "confidence": round(score * 100, 1)
+            "id": meta.get("faq_id"),
+            "category": meta.get("category"),
+            "question": meta.get("question"),
+            "answer": meta.get("answer"),
+            "confidence": similarity
+        })
+        context_blocks.append(f"[{meta.get('category')}] {meta.get('question')}: {meta.get('answer')}")
+
+    synthesized = _synthesize_with_gemini(user_query, context_blocks)
+    if synthesized:
+        return {
+            "answer": synthesized,
+            "sources": sources,
+            "mode": "gemini-rag"
+        }
+
+    # Deterministic fallback when offline or GEMINI_API_KEY is unset
+    best = sources[0]
+    return {
+        "answer": f"{best['answer']} (Matched Policy: {best['category']} — '{best['question']}')",
+        "sources": sources,
+        "mode": "semantic-retrieval"
+    }
+
+def rank_best_assignee(task_text, candidates):
+    """
+    Hybrid Semantic + Workload Auto-Router.
+    candidates: list of dicts with {'username', 'department', 'role_title', 'active_tasks'}
+    """
+    if not candidates:
+        return None
+
+    texts = [task_text] + [
+        f"{c['username']} {c['department']} {c.get('role_title', 'Employee')}" for c in candidates
+    ]
+    vectors = _EMBED_FN(texts)
+    task_vec = vectors[0]
+
+    def cosine_sim(v1, v2):
+        dot = sum(a * b for a, b in zip(v1, v2))
+        n1 = math.sqrt(sum(a * a for a in v1)) or 1.0
+        n2 = math.sqrt(sum(b * b for b in v2)) or 1.0
+        return dot / (n1 * n2)
+
+    scored = []
+    for idx, c in enumerate(candidates):
+        sim = cosine_sim(task_vec, vectors[idx + 1])
+        # Penalize overloaded assignees (each active task subtracts 0.08 from score)
+        workload_penalty = c.get("active_tasks", 0) * 0.08
+        final_score = round((sim - workload_penalty) * 100, 1)
+        scored.append({
+            **c,
+            "semantic_match": round(sim * 100, 1),
+            "final_score": final_score
         })
 
-    # Grounded synthesis response
-    synthesized_answer = (
-        f"Based on our **{top_doc.metadata.get('category')}** policy "
-        f"(Match Confidence: {round(top_score * 100, 1)}%):\n\n"
-        f"{top_doc.metadata.get('answer')}"
-    )
-
-    return {
-        "answer": synthesized_answer,
-        "sources": sources
-    }
+    scored.sort(key=lambda x: x["final_score"], reverse=True)
+    return scored[0]
